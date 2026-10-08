@@ -14,7 +14,7 @@ project(mandelSSE
 if(MSVC)
     message(FATAL_ERROR
         "MSVC is not supported: src/sse.cc uses GNU inline assembly. "
-        "Build with MinGW-w64 GCC (e.g. the MSYS2 MINGW64 toolchain) "
+        "Build with MinGW-w64 GCC (e.g. the MSYS2 UCRT64 toolchain) "
         "or Clang in GNU mode.")
 endif()
 

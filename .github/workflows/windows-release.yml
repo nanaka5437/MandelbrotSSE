@@ -26,13 +26,13 @@ jobs:
       - name: Set up MSYS2 / MinGW-w64
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
             zip
 
       - name: Configure
@@ -54,9 +54,11 @@ jobs:
           mkdir -p "$DIST"
           cp build/mandelSSE.exe "$DIST"/
           # Bundle every MinGW runtime DLL the binary needs (incl. SDL2.dll).
-          for dll in $(ldd build/mandelSSE.exe | awk '/mingw64/ {print $3}'); do
+          for dll in $(ldd build/mandelSSE.exe | awk '/ucrt64/ {print $3}'); do
             cp "$dll" "$DIST"/
           done
+          # A package without SDL2.dll does not start; fail instead of shipping it.
+          test -f "$DIST/SDL2.dll"
           cp README.md COPYING "$DIST"/ 2>/dev/null || true
           # Convenience launchers (CRLF line endings for Windows).
           printf '@echo off\r\nmandelSSE.exe %%*\r\n'        > "$DIST/autopilot.bat"

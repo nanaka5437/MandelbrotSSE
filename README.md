@@ -27,15 +27,15 @@ zooms out), and `deepzoom.bat` runs the perturbation-based deep zoom (`-D`,
 see below) in autopilot mode.
 
 If you want to build from source natively on Windows, install
-[MSYS2](https://www.msys2.org/) and, from its MINGW64 shell, run:
+[MSYS2](https://www.msys2.org/) and, from its UCRT64 shell, run:
 
-    $ pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 \
-                mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+    $ pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2 \
+                mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
     $ cmake -B build -G Ninja
     $ cmake --build build
 
 The resulting `build/mandelSSE.exe` needs `SDL2.dll` next to it (or
-`C:\msys64\mingw64\bin` on your `PATH`). Cross-compilation instructions
+`C:\msys64\ucrt64\bin` on your `PATH`). Cross-compilation instructions
 from Linux are later in this document.
 
 For Linux/BSD/OSX users

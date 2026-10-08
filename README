@@ -246,10 +246,10 @@ Have a look!
 Building for Windows
 --------------------
 The easiest way is to build natively on Windows with MSYS2: from its
-MINGW64 shell, install the toolchain and SDL2, then use CMake:
+UCRT64 shell, install the toolchain and SDL2, then use CMake:
 
-    $ pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-SDL2 \
-                mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+    $ pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2 \
+                mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
     $ cmake -B build -G Ninja
     $ cmake --build build
 
