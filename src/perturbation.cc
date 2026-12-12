@@ -1,3 +1,5 @@
+#include "config.h"   // USE_OPENMP
+
 #include <stdlib.h>
 
 #include "dd.h"
