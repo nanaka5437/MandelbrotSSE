@@ -213,7 +213,9 @@ void mandel(
     // available and the window width divides into groups of 8. Once the
     // per-pixel step gets too small for floats, fall back to doubles.
     bool useFloat = CoreLoopFloat && (MAXX % 8 == 0) &&
-                    (xstep > FLOAT_STEP_LIMIT);
+                    (xstep > FLOAT_STEP_LIMIT) && (ystep > FLOAT_STEP_LIMIT) &&
+                    (fabs(xld) < 1e30) && (fabs(xru) < 1e30) &&
+                    (fabs(yld) < 1e30) && (fabs(yru) < 1e30);
     // The double path works on groups of 4; any remaining columns
     // (MAXX not a multiple of 4) are handled separately after each row.
     const long maxx4 = MAXX & ~3L;
@@ -307,7 +309,7 @@ double autopilot(double percent, bool benchmark)
         start_idx++;
 
         // Re-initialize the window location...
-        double xld = -2.2, yld=-1.1, xru=-2+(MAXX/MAXY)*3., yru=1.1;
+        double xld = -2.2, yld=-1.1, xru=-2+((double)MAXX/(double)MAXY)*3., yru=1.1;
 
         // Start by drawing everything...
         double percentage_of_pixels = 100.0;
@@ -318,6 +320,7 @@ double autopilot(double percent, bool benchmark)
             mandel(xld, yld, xru, yru, percentage_of_pixels);
             unsigned en = SDL_GetTicks();
             ticks += en-st;
+            frames++;
 
             // After the 1st frame, compute only 'percent' pixels
             // Copy the others from the previous frame
@@ -327,11 +330,11 @@ double autopilot(double percent, bool benchmark)
             if (en - st < minimum_ms_per_frame)
                 SDL_Delay(minimum_ms_per_frame - en + st);
 
-            int x,y;
+            int x = 0, y = 0;
             int result = kbhit(&x, &y);
             if (result == SDL_QUIT)
-                return ((double)frames)*1000.0/ticks;
-                
+                return ticks ? ((double)frames)*1000.0/ticks : 0.0;
+
             // Did we zoom too much?
             double xrange = xru-xld;
             if (xrange < ZOOM_LIMIT)
@@ -340,20 +343,20 @@ double autopilot(double percent, bool benchmark)
             xru += (targetx - xru)/100.;
             yld += (targety - yld)/100.;
             yru += (targety - yru)/100.;
-            frames++;
         }
         if (benchmark)
             break;
     }
     printf("[-] Rendered  : %d frames\n", frames);
-    return ((double)frames)*1000.0/ticks;
+    return ticks ? ((double)frames)*1000.0/ticks : 0.0;
 }
 
 AUTO_DISPATCH
 double mousedriven(double percent)
 {
-    int x,y;
-    double xld = -2.2, yld=-1.1, xru=-2+(MAXX/MAXY)*3., yru=1.1;
+    int x = window_width / 2, y = window_height / 2;
+    double xld = -2.2, yld=-1.1, xru=-2+((double)MAXX/(double)MAXY)*3., yru=1.1;
+    const double MAX_ZOOM_OUT = 1e4;
     unsigned time_since_we_moved = SDL_GetTicks();
     bool drawn_full = false, moved = false;
     int frames = 0;
@@ -393,16 +396,20 @@ double mousedriven(double percent)
         if (result == SDL_QUIT)
             break;
         else if (result == SDL_BUTTON_LEFT || result == SDL_BUTTON_RIGHT) {
+            if (window_width <= 0 || window_height <= 0)
+                continue;
+            double xrange = xru-xld;
+            double yrange = yru-yld;
+            // Don't zoom beyond the level allowed by IEEE754 or zoom out indefinitely
+            if (result == SDL_BUTTON_LEFT && xrange < ZOOM_LIMIT)
+                continue;
+            if (result == SDL_BUTTON_RIGHT && xrange > MAX_ZOOM_OUT)
+                continue;
             moved = true;
             time_since_we_moved = SDL_GetTicks();
             double ratiox = ((double)x)/window_width;
             double ratioy = ((double)y)/window_height;
-            double xrange = xru-xld;
-            double yrange = yru-yld;
             double direction = result==SDL_BUTTON_LEFT ? 1. : -1.;
-            // Don't zoom beyond the level allowed by IEEE754
-            if (result == SDL_BUTTON_LEFT && xrange < ZOOM_LIMIT)
-                continue;
             xld += direction*0.01*ratiox*xrange;
             xru -= direction*0.01*(1.-ratiox)*xrange;
             yld += direction*0.01*(1.-ratioy)*yrange;
@@ -416,7 +423,7 @@ double mousedriven(double percent)
     }
     // Inform point reached, for potential autopilot target
     printf("[-] Rendered  : %d frames\n", frames);
-    return ((double)frames)*1000.0/ticks;
+    return ticks ? ((double)frames)*1000.0/ticks : 0.0;
 }
 
 // Deep-zoom renderer with XaoS-style temporal reuse, in the delta-c domain.
@@ -627,11 +634,12 @@ double deepAutopilot(double percent, bool benchmark)
 // right click/hold zooms out.
 double deepMousedriven(double percent)
 {
-    int x, y;
+    int x = window_width / 2, y = window_height / 2;
     const double aspect = (double)MAXY / MAXX;
     double cx = -0.5, cy = 0.0;          // start on the whole set
     double width = 3.0, height = width * aspect;
     const double DEEP_LIMIT = 1e-22;
+    const double MAX_DEEP_WIDTH = 1e4;
 
     unsigned time_since_we_moved = SDL_GetTicks();
     bool drawn_full = false, moved = false;
@@ -642,7 +650,10 @@ double deepMousedriven(double percent)
         if (!moved && (SDL_GetTicks() - time_since_we_moved > 200)) {
             if (!drawn_full) {
                 drawn_full = true;
+                unsigned st = SDL_GetTicks();
                 deepMandel(cx, cy, width, height, 100.0);  // crisp, no reuse
+                unsigned en = SDL_GetTicks();
+                ticks += en - st;
                 frames++;
             } else
                 SDL_Delay(minimum_ms_per_frame);
@@ -662,13 +673,17 @@ double deepMousedriven(double percent)
         if (result == SDL_QUIT)
             break;
         else if (result == SDL_BUTTON_LEFT || result == SDL_BUTTON_RIGHT) {
+            if (window_width <= 0 || window_height <= 0)
+                continue;
+            if (result == SDL_BUTTON_LEFT && width < DEEP_LIMIT)
+                continue;
+            if (result == SDL_BUTTON_RIGHT && width > MAX_DEEP_WIDTH)
+                continue;
             moved = true;
             time_since_we_moved = SDL_GetTicks();
             double ratiox = ((double)x) / window_width;
             double ratioy = ((double)y) / window_height;
             double direction = result == SDL_BUTTON_LEFT ? 1. : -1.;
-            if (result == SDL_BUTTON_LEFT && width < DEEP_LIMIT)
-                continue;
             // pan toward the cursor while zooming
             cx += direction * 0.03 * (ratiox - 0.5) * width;
             cy += direction * 0.03 * (0.5 - ratioy) * height;
@@ -681,6 +696,6 @@ double deepMousedriven(double percent)
         }
     }
     printf("[-] Rendered  : %d frames\n", frames);
-    return frames ? ((double)frames)*1000.0/ (ticks?ticks:1) : 0.0;
+    return ticks ? ((double)frames)*1000.0/ticks : 0.0;
 }
 
