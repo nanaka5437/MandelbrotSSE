@@ -13,8 +13,8 @@
     #define DECLARE_ALIGNED(n,t,v)      __declspec(align(n)) t v
 #endif
 
-DECLARE_ALIGNED(16,double,ones[4]) = { 1.0, 1.0, 1.0, 1.0 };
-DECLARE_ALIGNED(16,double,fours[4]) = { 4.0, 4.0, 4.0, 4.0 };
+DECLARE_ALIGNED(32,double,ones[4]) = { 1.0, 1.0, 1.0, 1.0 };
+DECLARE_ALIGNED(32,double,fours[4]) = { 4.0, 4.0, 4.0, 4.0 };
 DECLARE_ALIGNED(32,double,twos[4]) = { 2.0, 2.0, 2.0, 2.0 };
 
 // Single-precision constants for the 8-wide float AVX core loop.
@@ -37,6 +37,7 @@ void CoreLoopDoubleDefault(double xcur, double ycur, double xstep, unsigned char
     DECLARE_ALIGNED(32,double,re[4]);
     DECLARE_ALIGNED(32,double,im[4]);
     DECLARE_ALIGNED(32,unsigned,k1[4]);
+    unsigned done[4];
 
     DECLARE_ALIGNED(32,double,rez[4]);
     DECLARE_ALIGNED(32,double,imz[4]);
@@ -57,20 +58,24 @@ void CoreLoopDoubleDefault(double xcur, double ycur, double xstep, unsigned char
     CLEAR_ARRAY(xold);
     CLEAR_ARRAY(yold);
     CLEAR_ARRAY(k1);
+    CLEAR_ARRAY(done);
 
     while (k < iterations) {
 #define WORK_ON_SLOT(x)                                 \
-	if (!k1[x]) {                                   \
+	if (!done[x]) {                                 \
 	    o1 = rez[x] * rez[x];                       \
 	    o2 = imz[x] * imz[x];                       \
 	    t2 = 2 * rez[x] * imz[x];                   \
 	    t1 = o1 - o2;                               \
 	    rez[x] = t1 + re[x];                        \
 	    imz[x] = t2 + im[x];                        \
-	    if (o1 + o2 > 4)                            \
+	    if (o1 + o2 > 4) {                          \
 		k1[x] = k;                              \
-            if (rez[x] == xold[x] && imz[x] == yold[x]) \
-                k1[x] = iterations;                     \
+		done[x] = 1;                            \
+	    } else if (rez[x] == xold[x] && imz[x] == yold[x]) { \
+		k1[x] = 0;                              \
+		done[x] = 1;                            \
+	    }                                           \
 	}
 
         WORK_ON_SLOT(0)
@@ -78,7 +83,7 @@ void CoreLoopDoubleDefault(double xcur, double ycur, double xstep, unsigned char
         WORK_ON_SLOT(2)
         WORK_ON_SLOT(3)
 
-	if (k1[0]*k1[1]*k1[2]*k1[3] != 0)
+	if (done[0] && done[1] && done[2] && done[3])
 	    break;
 
 	k++;
@@ -99,6 +104,10 @@ void CoreLoopDoubleDefault(double xcur, double ycur, double xstep, unsigned char
 
 void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(16,double,re[2]);
     DECLARE_ALIGNED(16,double,im[2]);
     DECLARE_ALIGNED(16,unsigned,k1[2]);
@@ -165,23 +174,24 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
         "movapd %%xmm1, %%xmm9\n\t"           //  and yold[2] in xmm9
 	"jmp    1b\n\t"                       //  and jump back to the loop beginning
 
-        "11:\n\t"                             //  are we seeing xold[2], yold[2] into our rez[2], imz[2]?
-        "movapd %%xmm8, %%xmm10\n\t"          //  the comparison instruction will modify the target XMM register, so use xmm10
-        "cmpeqpd %%xmm0, %%xmm10\n\t"         //  compare xmm10 (which now has xold[2]) with rez[2]. Set all 1s into xmm10 if equal
-	"movmskpd %%xmm10,%%eax\n\t"          //  the lower 2 bits of EAX now reflect the result of the comparison. 
-        "test %%eax, %%eax\n\t"               //  are they BOTH zero?
-        "jz 1b\n\t"                           //  Yes - so, neither of the two rez matched with the two xold. Repeat the loop
-        "movapd %%xmm9, %%xmm10\n\t"          //  Set xmm10 to contain yold[2]
-        "cmpeqpd %%xmm1, %%xmm10\n\t"         //  compare xmm10 with imz[2]. Set all 1s into xmm10 if equal
-	"movmskpd %%xmm10,%%eax\n\t"          //  the lower 2 bits of EAX now reflect the result of the comparison.
-        "test %%eax, %%eax\n\t"               //  are they BOTH zero?
-        "jz 1b\n\t"                           //  Yes - so, neither of the two imz matched with the two yold. Repeat the loop
-	"xorpd  %%xmm3,%%xmm3\n\t"            //  Repetition detected. Set both results to 0.0 (both pixels black)
+        "11:\n\t"                             //  are all still-active lanes periodic (same-lane x & y match)?
+        "movapd %%xmm8, %%xmm10\n\t"
+        "cmpeqpd %%xmm0, %%xmm10\n\t"         //  rez == xold
+        "movapd %%xmm9, %%xmm4\n\t"
+        "cmpeqpd %%xmm1, %%xmm4\n\t"          //  imz == yold
+        "andpd  %%xmm4, %%xmm10\n\t"          //  same-lane match: (rez == xold) && (imz == yold)
+        "andnpd %%xmm2, %%xmm10\n\t"          //  (~periodic) & active: active lanes not yet periodic
+        "movmskpd %%xmm10, %%eax\n\t"
+        "test   %%eax, %%eax\n\t"
+        "jnz    1b\n\t"                       //  at least one active lane is not periodic -> continue loop
+        "movapd %%xmm2, %%xmm4\n\t"           //  all active lanes are periodic: zero only active lanes, keep escaped
+        "xorpd  %5, %%xmm4\n\t"
+        "andpd  %%xmm4, %%xmm3\n\t" 
 
 	"2:\n\t"
 	"movapd %%xmm3,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations)
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations)
 	:"%eax","%ebx","%ecx","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","xmm8","xmm9","xmm10","memory");
 
     int tmp = (int)(outputs[0]);
@@ -249,23 +259,24 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
         "movapd %%xmm1, %%xmm9\n\t"           //  and yold[2] in xmm9
 	"jmp    1b\n\t"                       //  and jump back to the loop beginning
 
-        "11:\n\t"                             //  are we seeing xold[2], yold[2] into our rez[2], imz[2]?
-        "movapd %%xmm8, %%xmm10\n\t"          //  the comparison instruction will modify the target XMM register, so use xmm10
-        "cmpeqpd %%xmm0, %%xmm10\n\t"         //  compare xmm10 (which now has xold[2]) with rez[2]. Set all 1s into xmm10 if equal
-	"movmskpd %%xmm10,%%eax\n\t"          //  the lower 2 bits of EAX now reflect the result of the comparison. 
-        "test %%eax, %%eax\n\t"               //  are they BOTH zero?
-        "jz 1b\n\t"                           //  Yes - so, neither of the two rez matched with the two xold. Repeat the loop
-        "movapd %%xmm9, %%xmm10\n\t"          //  Set xmm10 to contain yold[2]
-        "cmpeqpd %%xmm1, %%xmm10\n\t"         //  compare xmm10 with imz[2]. Set all 1s into xmm10 if equal
-	"movmskpd %%xmm10,%%eax\n\t"          //  the lower 2 bits of EAX now reflect the result of the comparison.
-        "test %%eax, %%eax\n\t"               //  are they BOTH zero?
-        "jz 1b\n\t"                           //  Yes - so, neither of the two imz matched with the two yold. Repeat the loop
-	"xorpd  %%xmm3,%%xmm3\n\t"            //  Repetition detected. Set both results to 0.0 (both pixels black)
+        "11:\n\t"                             //  are all still-active lanes periodic (same-lane x & y match)?
+        "movapd %%xmm8, %%xmm10\n\t"
+        "cmpeqpd %%xmm0, %%xmm10\n\t"         //  rez == xold
+        "movapd %%xmm9, %%xmm4\n\t"
+        "cmpeqpd %%xmm1, %%xmm4\n\t"          //  imz == yold
+        "andpd  %%xmm4, %%xmm10\n\t"          //  same-lane match: (rez == xold) && (imz == yold)
+        "andnpd %%xmm2, %%xmm10\n\t"          //  (~periodic) & active: active lanes not yet periodic
+        "movmskpd %%xmm10, %%eax\n\t"
+        "test   %%eax, %%eax\n\t"
+        "jnz    1b\n\t"                       //  at least one active lane is not periodic -> continue loop
+        "movapd %%xmm2, %%xmm4\n\t"           //  all active lanes are periodic: zero only active lanes, keep escaped
+        "xorpd  %5, %%xmm4\n\t"
+        "andpd  %%xmm4, %%xmm3\n\t" 
 
 	"2:\n\t"
 	"movapd %%xmm3,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations)
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations)
 	:"%eax","%ebx","%ecx","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","xmm8","xmm9","xmm10","memory");
 
     tmp = (int)(outputs[0]);
@@ -276,6 +287,10 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
 
 void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(32,double,re[4]);
     DECLARE_ALIGNED(32,double,im[4]);
 
@@ -339,29 +354,28 @@ void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p
 	"jmp    2f\n\t"                        //  And jump to end of everything, where ymm3 is written into outputs
 
 	"22:\n\t"                              //  Periodicity checking
+        "inc %%ebx\n\t"                        //  period++
         "andl $0xF, %%ebx\n\t"                 //  period &= 0xF
         "jnz 11f\n\t"                          //  if period is not zero, continue to check if we're seeing xolds, yolds again
-        "inc %%ebx\n\t"                        //  period++
         "vmovapd %%ymm0, %%ymm8\n\t"           //  time to update xolds and yolds - store xolds in ymm8...
         "vmovapd %%ymm1, %%ymm9\n\t"           //  ...and yolds in ymm9
 	"jmp    1b\n\t"                        //  ..and jump back to the loop beginning.
 
-        "11:\n\t"                              //  are we seeing xolds, yolds in our rez, imz?
-        "vcmpeqpd %%ymm0, %%ymm8,%%ymm10\n\t"  //  compare ymm8 (which has the xolds) with rez. Set all 1s into ymm10 if equal
-	"vmovmskpd %%ymm10,%%eax\n\t"          //  the lower 4 bits of EAX now reflect the result of the 4 comparisons. 
-        "test %%eax, %%eax\n\t"                //  are they ALL zero?
-        "jz 1b\n\t"                            //  Yes - so, none of the four rez matched with the four xold. Repeat the loop
-        "vcmpeqpd %%ymm1, %%ymm9,%%ymm10\n\t"  //  compare ymm9 with imz. Set all 1s into ymm10 if equal
-	"vmovmskpd %%ymm10,%%eax\n\t"          //  the lower 4 bits of EAX now reflect the result of the 4 comparisons.
-        "test %%eax, %%eax\n\t"                //  are they ALL zero?
-        "jz 1b\n\t"                            //  Yes - so, none of the four imz matched with the four yold. Repeat the loop
-	"vxorpd  %%ymm3,%%ymm3,%%ymm3\n\t"     //  Repetition detected in at least one of the 4! Set results to 0.0 (pixels black)
-                                               //  Normally, we should do this if ALL 4 repeated. But... good enough. And speedy!
+        "11:\n\t"                              //  are all still-active lanes periodic (same-lane x & y match)?
+        "vcmpeqpd %%ymm0, %%ymm8, %%ymm10\n\t" //  rez == xold
+        "vcmpeqpd %%ymm1, %%ymm9, %%ymm4\n\t"  //  imz == yold
+        "vandpd   %%ymm4, %%ymm10, %%ymm10\n\t"//  same-lane match
+        "vandnpd  %%ymm2, %%ymm10, %%ymm10\n\t"//  (~periodic) & active
+        "vmovmskpd %%ymm10, %%eax\n\t"
+        "test   %%eax, %%eax\n\t"
+        "jnz    1b\n\t"                        //  at least one active lane is not periodic -> continue loop
+        "vandnpd  %%ymm3, %%ymm2, %%ymm3\n\t"  //  all active lanes periodic: zero active lanes, preserve escaped lanes
 	"2:\n\t"
         "vcvttpd2dq %%ymm3, %%xmm0\n\t"        //  Convert 4 doubles into 4 ints.
-	"movapd %%xmm0,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations),"m"(twos[0])
+	"vmovdqa %%xmm0,%0\n\t"
+	"vzeroupper\n\t"
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations),"m"(twos)
 	:"%eax","%ebx","%ecx","%ymm0","%ymm1","%ymm2","%ymm3","%ymm4","%ymm5","%ymm6","%ymm7","%ymm8","%ymm9","%ymm10","%xmm0","%ymm11","%ymm12","%ymm13","%ymm14","%ymm15","memory");
 
     *(*p)++ = outputs[0];
@@ -377,6 +391,10 @@ void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p
 // double version once the per-pixel step gets too small for floats.
 void CoreLoopFloatAVX(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        for (int k = 0; k < 8; k++) *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(32,float,re[8]);
     DECLARE_ALIGNED(32,float,im[8]);
     DECLARE_ALIGNED(32,unsigned,outputs[8]);
@@ -435,28 +453,28 @@ void CoreLoopFloatAVX(double xcur, double ycur, double xstep, unsigned char **p)
 	"jmp    2f\n\t"
 
 	"22:\n\t"                              //  Periodicity checking
+        "inc %%ebx\n\t"                        //  period++
         "andl $0xF, %%ebx\n\t"                 //  period &= 0xF
         "jnz 11f\n\t"                          //  if period != 0, check whether we see xolds/yolds again
-        "inc %%ebx\n\t"                        //  period++
         "vmovaps %%ymm0, %%ymm8\n\t"           //  store xolds...
         "vmovaps %%ymm1, %%ymm9\n\t"           //  ...and yolds
 	"jmp    1b\n\t"
 
-        "11:\n\t"                              //  are we seeing xolds/yolds again?
-        "vcmpeqps %%ymm0, %%ymm8,%%ymm10\n\t"  //  compare xolds with rez
-	"vmovmskps %%ymm10,%%eax\n\t"
-        "test %%eax, %%eax\n\t"
-        "jz 1b\n\t"                            //  none matched -> repeat the loop
-        "vcmpeqps %%ymm1, %%ymm9,%%ymm10\n\t"  //  compare yolds with imz
-	"vmovmskps %%ymm10,%%eax\n\t"
-        "test %%eax, %%eax\n\t"
-        "jz 1b\n\t"
-	"vxorps  %%ymm3,%%ymm3,%%ymm3\n\t"     //  repetition detected -> set results to 0 (black)
+        "11:\n\t"                              //  are all still-active lanes periodic (same-lane x & y match)?
+        "vcmpeqps %%ymm0, %%ymm8, %%ymm10\n\t" //  rez == xold
+        "vcmpeqps %%ymm1, %%ymm9, %%ymm4\n\t"  //  imz == yold
+        "vandps   %%ymm4, %%ymm10, %%ymm10\n\t"//  same-lane match
+        "vandnps  %%ymm2, %%ymm10, %%ymm10\n\t"//  (~periodic) & active
+        "vmovmskps %%ymm10, %%eax\n\t"
+        "test   %%eax, %%eax\n\t"
+        "jnz    1b\n\t"                        //  at least one active lane is not periodic -> continue loop
+        "vandnps  %%ymm3, %%ymm2, %%ymm3\n\t"  //  all active lanes periodic: zero active lanes, preserve escaped lanes
 	"2:\n\t"
         "vcvttps2dq %%ymm3, %%ymm0\n\t"        //  Convert 8 floats into 8 ints.
 	"vmovaps %%ymm0,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours_f[0]),"m"(ones_f[0]),"m"(allbits[0]),"m"(iterations),"m"(twos_f[0])
+	"vzeroupper\n\t"
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours_f),"m"(ones_f),"m"(allbits),"m"(iterations),"m"(twos_f)
 	:"%eax","%ebx","%ecx","%ymm0","%ymm1","%ymm2","%ymm3","%ymm4","%ymm5","%ymm6","%ymm7","%ymm8","%ymm9","%ymm10","%xmm0","%ymm11","%ymm12","%ymm13","%ymm14","%ymm15","memory");
 
     for (int k=0; k<8; k++)

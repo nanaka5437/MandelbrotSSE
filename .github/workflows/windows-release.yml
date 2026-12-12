@@ -30,6 +30,7 @@ jobs:
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libgomp
             mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
@@ -59,6 +60,20 @@ jobs:
           done
           # A package without SDL2.dll does not start; fail instead of shipping it.
           test -f "$DIST/SDL2.dll"
+          # MSYS2's SDL2 is now sdl2-compat, which loads SDL3.dll at runtime
+          # (LoadLibrary, so ldd does not list it). Bundle SDL3.dll and its
+          # own MinGW dependencies too, or the exe fails with
+          # "Failed loading SDL3 library".
+          if [ -f /ucrt64/bin/SDL3.dll ]; then
+            cp /ucrt64/bin/SDL3.dll "$DIST"/
+            for dll in $(ldd /ucrt64/bin/SDL3.dll | awk '/ucrt64/ {print $3}'); do
+              cp -n "$dll" "$DIST"/
+            done
+          fi
+          if pacman -Qq mingw-w64-ucrt-x86_64-sdl2-compat >/dev/null 2>&1; then
+            test -f "$DIST/SDL3.dll"
+          fi
+          ls "$DIST"
           cp README.md COPYING "$DIST"/ 2>/dev/null || true
           # Convenience launchers (CRLF line endings for Windows).
           printf '@echo off\r\nmandelSSE.exe %%*\r\n'        > "$DIST/autopilot.bat"

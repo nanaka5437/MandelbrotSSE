@@ -27,7 +27,6 @@ GLOBAL unsigned minimum_ms_per_frame;
 // SDL global state
 GLOBAL SDL_Window *window;
 GLOBAL SDL_Renderer *renderer;
-GLOBAL SDL_Surface *surface;
 GLOBAL int window_width, window_height;
 
 // Persistent streaming texture (created once) plus a palette lookup table
@@ -45,6 +44,9 @@ GLOBAL void (*CoreLoopDouble)(double xcur, double ycur, double xstep, unsigned c
 GLOBAL void (*CoreLoopFloat)(double xcur, double ycur, double xstep, unsigned char **p);
 
 // Print message and exit
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 1, 2)))
+#endif
 void panic(const char *fmt, ...);
 
 // returns SDL_QUIT if ESC is hit or the user closes the window
