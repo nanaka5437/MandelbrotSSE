@@ -1,5 +1,8 @@
 #include <config.h>
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,32 @@
 
 // For getopt (command-line argument processing)
 #include <unistd.h>
+
+static bool parseLongStrict(const char *str, long *out)
+{
+    if (!str || *str == '\0')
+        return false;
+    char *end = NULL;
+    errno = 0;
+    long val = strtol(str, &end, 10);
+    if (errno == ERANGE || end == str || *end != '\0')
+        return false;
+    *out = val;
+    return true;
+}
+
+static bool parseDoubleStrict(const char *str, double *out)
+{
+    if (!str || *str == '\0')
+        return false;
+    char *end = NULL;
+    errno = 0;
+    double val = strtod(str, &end);
+    if (errno == ERANGE || end == str || *end != '\0' || !isfinite(val))
+        return false;
+    *out = val;
+    return true;
+}
 
 void usage(char *argv[])
 {
@@ -66,7 +95,12 @@ int main(int argc, char *argv[])
 
     iterations = 2048;
 
-    while ((opt = getopt(argc, argv, "hmabvsdDi:p:f:")) != -1) {
+#ifdef __x86_64__
+    const char *optstr = "hmabvsdDi:p:f:";
+#else
+    const char *optstr = "hmabDi:p:f:";
+#endif
+    while ((opt = getopt(argc, argv, optstr)) != -1) {
         switch (opt) {
             case 'h':
                 usage(argv);
@@ -95,19 +129,26 @@ int main(int argc, char *argv[])
                 forceDefault = true;
                 break;
 #endif
-            case 'i':
-                if (1 != sscanf(optarg, "%d", &iterations))
-                    panic("[x] Invalid number of iterations: '%s'", optarg);
+            case 'i': {
+                long val = 0;
+                if (!parseLongStrict(optarg, &val) || val < 1 || val > INT_MAX - 1)
+                    panic("[x] Invalid number of iterations: '%s' (1 <= iter <= %d)\n",
+                          optarg, INT_MAX - 1);
+                iterations = (int)val;
                 break;
-            case 'f':
-                if (1 != sscanf(optarg, "%d", &fps))
-                    panic("[x] Invalid frame rate: '%s'", optarg);
+            }
+            case 'f': {
+                long val = 0;
+                if (!parseLongStrict(optarg, &val) || val < 0 || val > INT_MAX)
+                    panic("[x] Invalid frame rate: '%s' (0 <= fps <= %d)\n",
+                          optarg, INT_MAX);
+                fps = (int)val;
                 break;
+            }
             case 'p':
-                if (1 != sscanf(optarg, "%lf", &percent))
-                    panic("[x] Invalid percentage: '%s'", optarg);
-                if (0.05 > percent || 100.0 < percent)
-                    panic("[x] Invalid percentage: '%s' (0.05 <= percent <= 100.0)", optarg);
+                if (!parseDoubleStrict(optarg, &percent) ||
+                    !(percent >= 0.05 && percent <= 100.0))
+                    panic("[x] Invalid percentage: '%s' (0.05 <= percent <= 100.0)\n", optarg);
                 percentSet = true;
                 break;
             default: /* '?' */
@@ -121,15 +162,21 @@ int main(int argc, char *argv[])
         puts("[x] You didn't pass the MAXY argument!\n");
         usage(argv);
     } else if (optind == argc-2) {
-        MAXX = atoi(argv[optind]);
-        MAXY = atoi(argv[optind+1]);
-        if (!MAXX || !MAXY) {
+        long w = 0, h = 0;
+        if (!parseLongStrict(argv[optind], &w) || !parseLongStrict(argv[optind+1], &h)) {
             panic(
                 "[x] Failed to parse integer values for "
                 "WIDTH(%s) and HEIGHT(%s)\n", argv[optind], argv[optind+1]);
         }
-        MAXX = 16*(MAXX/16);
-        MAXY = 16*(MAXY/16);
+        if (w < 16 || h < 16 || w > INT_MAX || h > INT_MAX ||
+            w > (long)(INT_MAX / 4) / h) {
+            panic(
+                "[x] Invalid dimensions WIDTH(%s) and HEIGHT(%s) "
+                "(must be >= 16 and fit within texture limits)\n",
+                argv[optind], argv[optind+1]);
+        }
+        MAXX = 16 * (w / 16);
+        MAXY = 16 * (h / 16);
     } else {
         puts("[x] Too many parameters... Only MAXX and MAXY expected.\n\n");
         usage(argv);
@@ -171,7 +218,7 @@ int main(int argc, char *argv[])
             // CoreLoopDoubleAVX uses FMA3 instructions, so it needs both
             // AVX and FMA (Sandy/Ivy Bridge have AVX but no FMA3).
             (__builtin_cpu_supports("avx") && __builtin_cpu_supports("fma")) ?  CoreLoopDoubleAVX
-            : __builtin_cpu_supports("sse") ?  CoreLoopDoubleSSE
+            : __builtin_cpu_supports("sse2") ?  CoreLoopDoubleSSE
             : CoreLoopDoubleDefault;
     // The single-precision fast path exists only for AVX (it also uses FMA3).
     // Enabled whenever the double core loop is the AVX one.
