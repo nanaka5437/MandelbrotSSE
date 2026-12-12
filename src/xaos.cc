@@ -1,5 +1,9 @@
 #include <math.h>
 #include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <algorithm>
+#include <vector>
 
 #include "common.h"
 #include "xaos.h"
@@ -26,9 +30,13 @@ typedef struct tagPoint {
 // Sorting function for quicksort.
 int compare_points(const void *p1, const void *p2)
 {
-    double d1 = ((Point*)p1)->distance;
-    double d2 = ((Point*)p2)->distance;
-    return \
+    double d1 = ((const Point*)p1)->distance;
+    double d2 = ((const Point*)p2)->distance;
+    bool n1 = isnan(d1);
+    bool n2 = isnan(d2);
+    if (n1 || n2)
+        return (n1 && n2) ? 0 : (n1 ? -1 : 1);
+    return
         (d2 < d1) ? -1 :
         (d2 > d1) ?  1 :
         0;
@@ -45,8 +53,15 @@ void mandel(
     double xld, double yld, double xru, double yru,
     double percentageOfPixelsToRedraw)
 {
+    if (MAXX <= 0 || MAXY <= 0)
+        return;
+    const size_t W = (size_t)MAXX;
+    const size_t H = (size_t)MAXY;
+    if (W > SIZE_MAX / H)
+        panic("Image dimensions overflow buffer size\n");
+
     // Helper counters
-    int i, j;
+    long i, j;
 
     // The steps we move per each iteration of the loop (at x and y directions)
     // as well as the current X and Y coordinate on the complex plane.
@@ -54,18 +69,21 @@ void mandel(
 
     // The buffer index we draw in; 0 -> 1 -> 0 -> 1 ...
     static int bufIdx = 0;
+    static long allocW = 0, allocH = 0;
 
     // The double-buffered X and Y coordinates
-    static double *xcoords[2] = {NULL, NULL}, *ycoords[2] = {NULL, NULL};
+    static std::vector<double> xcoords[2];
+    static std::vector<double> ycoords[2];
 
     // The lookup tables telling us where a close enough pixel can be found
-    static int *xlookup, *ylookup;
+    static std::vector<int> xlookup;
+    static std::vector<int> ylookup;
 
     // For Xaos algorithm to work, I need two screen buffers;
     // one to draw in, and one with the previous frame.
     // XaoS algorithm will try to reuse as many of the pixels
     // from the old frame as possible.
-    static Uint8 *bufferMem[2];
+    static std::vector<Uint8> bufferMem[2];
 
     // As we zoom deeper and deeper, the reused pixels lie further and
     // further away from the one we are drawing. Inevitably, we end up
@@ -84,88 +102,69 @@ void mandel(
     // to those in the old frame, we will sort them - and the topmost pixels
     // in the list (based on percentageOfPixelsToRedraw)
     // will be forced to update.
-    static Point *points;
+    static std::vector<Point> points;
 
-    int bFirstFrameEver = !xcoords[0];
+    bool bFirstFrameEver = (allocW != MAXX || allocH != MAXY);
 
-    // In the first execution of this function, allocate the buffers
+    // (Re)allocate the buffers on the first frame, or if the size changed.
     if (bFirstFrameEver) {
-        // We need to store the X and Y coordinates of the pixels in both
-        // horizontal and vertical directions.
-        // And we need to do it for this frame, and the previous frame.
-        // Ergo, allocate two buffers for each.
-        for (i=0; i<2; i++) {
-            xcoords[i] = new double[MAXX];
-            ycoords[i] = new double[MAXY];
-	    if (!xcoords[i] || !ycoords[i])
-	       panic("Out of memory");
-            memset(xcoords[i], 0, MAXX*sizeof(double));
-            memset(ycoords[i], 0, MAXY*sizeof(double));
-
-            // We also need two screen buffers - one to draw in,
-            // and one with the old frame.
-            bufferMem[i] = new Uint8[MAXX*MAXY];
-	    if (!bufferMem[i])
-	       panic("Out of memory");
+        // We need the X and Y coordinates of the pixels for this frame and
+        // the previous one, and two screen buffers (one to draw in, one with
+        // the old frame). The points array is used for both the X and the Y
+        // pass, so it must hold max(MAXX, MAXY) entries.
+        const size_t maxDim = std::max(W, H);
+        for (int b = 0; b < 2; b++) {
+            xcoords[b].assign(W, 0.0);
+            ycoords[b].assign(H, 0.0);
+            bufferMem[b].assign(W * H, 0);
         }
-
-        // In this frame, we will compute a lookup for each X and Y;
-        // it will be -1 if the xcoords/ycoords are too different
-        // from those of the previous frame (forcing a recalculation).
-        // Otherwise, it will be an index into the "close enough" pixel.
-        xlookup = new int[MAXX];
-        ylookup = new int[MAXY];
-        if (!xlookup || !ylookup)
-           panic("Out of memory");
-
-        // To determine the pixels whose coordinates are close enough to
-        // those of the previous frame, MAXX slots will suffice;
-        // for both X and Y directions, since MAXX > MAXY.
-        points = new Point[MAXX];
-	if (!points)
-           panic("Out of memory");
+        xlookup.resize(W);
+        ylookup.resize(H);
+        points.resize(maxDim);
+        allocW = MAXX;
+        allocH = MAXY;
     }
 
     // Move to the next buffer
     bufIdx ^= 1;
 
     // Steps from each pixel to the next
-    xstep = (xru - xld)/MAXX;
-    ystep = (yru - yld)/MAXY;
+    xstep = (xru - xld) / MAXX;
+    ystep = (yru - yld) / MAXY;
 
     xcur = xld;
-    for (i=0; i<MAXX; i++) {
+    for (i = 0; i < MAXX; i++) {
         int idx_best = -1;
-        double diff = 1e10;
+        double diff = DBL_MAX;
         // we compute xcoords with a linear step from xld to xru.
         xcoords[bufIdx][i] = xcur;
         // We then scan the xcoords of the previous frame, to find
         // the one with the closest coordinate.
-        for (j=i-30; j<i+30; j++) {
-            if(j<0) continue;
-            if(j>MAXX-1) continue;
+        for (j = i - 30; j < i + 30; j++) {
+            if (j < 0 || j >= MAXX) continue;
             double ndiff = fabs(xcur - xcoords[bufIdx^1][j]);
             if (ndiff < diff) {
                 diff = ndiff;
-                idx_best = j;
+                idx_best = (int)j;
             }
         }
-        // ...and store the data with computed distances for all X pixels
         points[i].distance = diff;
         points[i].idx_best = idx_best;
-        points[i].idx_original = i;
+        points[i].idx_original = (int)i;
         xcur += xstep;
     }
-    // We then sort based on distance. The pixels that have the 
+    // We then sort based on distance. The pixels that have the
     // greatest distances will be in the front of the array.
-    qsort(points, MAXX, sizeof(Point), compare_points);
+    qsort(points.data(), W, sizeof(Point), compare_points);
     // We scan the array, starting from the pixels with the largest distance
     // and moving to better ones
-    for(i=0; i<MAXX; i++) {
+    for (i = 0; i < MAXX; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || (i<MAXX*percentageOfPixelsToRedraw/100))
+        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+            (i < MAXX * percentageOfPixelsToRedraw / 100.0))
             // we force a redraw for the requested percentage of pixels
+            // (and for any pixel without a usable match)
             xlookup[orig_idx] = -1;
         else {
             // For the rest, we store the index into the best approximation
@@ -179,29 +178,29 @@ void mandel(
     // The same code, but for the Y coordinates.
     // See comments above to understand how this works.
     ycur = yru;
-    for (i=0; i<MAXY; i++) {
+    for (i = 0; i < MAXY; i++) {
         int idx_best = -1;
-        double diff = 1e10;
+        double diff = DBL_MAX;
         ycoords[bufIdx][i] = ycur;
-        for (j=i-30; j<i+30; j++) {
-            if(j<0) continue;
-            if(j>MAXY-1) continue;
+        for (j = i - 30; j < i + 30; j++) {
+            if (j < 0 || j >= MAXY) continue;
             double ndiff = fabs(ycur - ycoords[bufIdx^1][j]);
             if (ndiff < diff) {
                 diff = ndiff;
-                idx_best = j;
+                idx_best = (int)j;
             }
         }
         points[i].distance = diff;
         points[i].idx_best = idx_best;
-        points[i].idx_original = i;
+        points[i].idx_original = (int)i;
         ycur -= ystep;
     }
-    qsort(points, MAXY, sizeof(Point), compare_points);
-    for(i=0; i<MAXY; i++) {
+    qsort(points.data(), H, sizeof(Point), compare_points);
+    for (i = 0; i < MAXY; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || (i<MAXY*percentageOfPixelsToRedraw/100))
+        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+            (i < MAXY * percentageOfPixelsToRedraw / 100.0))
             ylookup[orig_idx] = -1;
         else {
             ylookup[orig_idx] = idx_best;
@@ -215,59 +214,71 @@ void mandel(
     // per-pixel step gets too small for floats, fall back to doubles.
     bool useFloat = CoreLoopFloat && (MAXX % 8 == 0) &&
                     (xstep > FLOAT_STEP_LIMIT);
+    // The double path works on groups of 4; any remaining columns
+    // (MAXX not a multiple of 4) are handled separately after each row.
+    const long maxx4 = MAXX & ~3L;
 
     // Armed now with the xlookup and ylookup, we can render the frame.
 #pragma omp parallel for private(xcur, j) schedule(dynamic,1)
-    for (int i=0; i<MAXY; i++) {
+    for (long row = 0; row < MAXY; row++) {
         // ...and start descending scanlines, from yru down to yld,
         // one ystep at a time.
-        double ycur = yru - i*ystep;
-        // Set the output pointer to the proper buffer
-        unsigned char *p = &bufferMem[bufIdx][i*MAXX];
-        int yclose = ylookup[i];
-        // Start moving from xld to xru, one xstep at a time
+        double rowY = yru - row * ystep;
+        unsigned char *p = &bufferMem[bufIdx][(size_t)row * W];
+        int yclose = ylookup[row];
+        const size_t yOff = (yclose != -1) ? (size_t)yclose * W : 0;
         xcur = xld;
         if (useFloat) {
-            // 8 pixels per group (single precision).
-            for (j=0; j<MAXX; j+=8) {
+            for (j = 0; j < MAXX; j += 8) {
                 bool reuse = (yclose != -1);
-                for (int t=0; t<8 && reuse; t++)
-                    if (xlookup[j+t] == -1) reuse = false;
+                for (int t = 0; t < 8 && reuse; t++)
+                    if (xlookup[j + t] == -1) reuse = false;
                 if (reuse) {
-                    for (int t=0; t<8; t++)
-                        *p++ = bufferMem[bufIdx^1][yclose*MAXX + xlookup[j+t]];
+                    for (int t = 0; t < 8; t++)
+                        *p++ = bufferMem[bufIdx^1][yOff + (size_t)xlookup[j + t]];
                 } else {
-                    CoreLoopFloat(xcur, ycur, xstep, &p);
+                    CoreLoopFloat(xcur, rowY, xstep, &p);
                 }
-                xcur += 8*xstep;
+                xcur += 8 * xstep;
             }
         } else {
-            // 4 pixels per group (double precision).
-            for (j=0; j<MAXX; j+=4) {
+            for (j = 0; j < maxx4; j += 4) {
+                int xclose  = xlookup[j];
+                int xclose2 = xlookup[j + 1];
+                int xclose3 = xlookup[j + 2];
+                int xclose4 = xlookup[j + 3];
                 // if both the xlookup and ylookup indicate that we can
                 // lookup a pixel from the old frame...
-                int xclose  = xlookup[j];
-                int xclose2 = xlookup[j+1];
-                int xclose3 = xlookup[j+2];
-                int xclose4 = xlookup[j+3];
                 if (xclose  != -1 && xclose2 != -1 &&
                     xclose3 != -1 && xclose4 != -1 && yclose != -1)
                 {
                     // ...then just re-use it!
-                    *p++ = bufferMem[bufIdx^1][yclose*MAXX + xclose];
-                    *p++ = bufferMem[bufIdx^1][yclose*MAXX + xclose2];
-                    *p++ = bufferMem[bufIdx^1][yclose*MAXX + xclose3];
-                    *p++ = bufferMem[bufIdx^1][yclose*MAXX + xclose4];
+                    *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose];
+                    *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose2];
+                    *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose3];
+                    *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose4];
                 } else {
                     // Otherwise, perform a full computation.
-                    CoreLoopDouble(xcur, ycur, xstep, &p);
+                    CoreLoopDouble(xcur, rowY, xstep, &p);
                 }
-                xcur += 4*xstep;
+                xcur += 4 * xstep;
+            }
+            if (maxx4 < MAXX) {
+                unsigned char tail[4];
+                unsigned char *tp = tail;
+                CoreLoopDouble(xcur, rowY, xstep, &tp);
+                for (long k = 0; k < MAXX - maxx4; k++) {
+                    int xc = xlookup[maxx4 + k];
+                    if (xc != -1 && yclose != -1)
+                        *p++ = bufferMem[bufIdx^1][yOff + (size_t)xc];
+                    else
+                        *p++ = tail[k];
+                }
             }
         }
     }
     // Translate the 8-bit index buffer into the streaming texture and present.
-    presentIndexBuffer(bufferMem[bufIdx]);
+    presentIndexBuffer(bufferMem[bufIdx].data());
 }
 
 AUTO_DISPATCH
@@ -420,64 +431,78 @@ static void deepMandel(
     double cx, double cy, double width, double height,
     double percentageOfPixelsToRedraw)
 {
-    int i, j;
+    if (MAXX <= 0 || MAXY <= 0 || iterations <= 0 || iterations > INT_MAX - 1)
+        return;
+    const size_t W = (size_t)MAXX;
+    const size_t H = (size_t)MAXY;
+    if (W > SIZE_MAX / H)
+        panic("Image dimensions overflow buffer size\n");
+
+    long i, j;
     double xstep, ystep, xcur, ycur;
 
     static int bufIdx = 0;
-    static double *xcoords[2] = {NULL, NULL}, *ycoords[2] = {NULL, NULL};
-    static int *xlookup, *ylookup;
-    static Uint8 *bufferMem[2];
-    static Point *points;
-    static double *drefx = NULL, *drefy = NULL;   // reference orbit
+    static long allocW = 0, allocH = 0;
+    static int allocIter = 0;
+    static std::vector<double> xcoords[2];
+    static std::vector<double> ycoords[2];
+    static std::vector<int> xlookup;
+    static std::vector<int> ylookup;
+    static std::vector<Uint8> bufferMem[2];
+    static std::vector<Point> points;
+    static std::vector<double> drefx, drefy;
 
-    int bFirstFrameEver = !xcoords[0];
+    bool bFirstFrameEver = (allocW != MAXX || allocH != MAXY);
     if (bFirstFrameEver) {
-        for (i=0; i<2; i++) {
-            xcoords[i] = new double[MAXX];
-            ycoords[i] = new double[MAXY];
-            bufferMem[i] = new Uint8[MAXX*MAXY];
-            if (!xcoords[i] || !ycoords[i] || !bufferMem[i]) panic("Out of memory");
-            memset(xcoords[i], 0, MAXX*sizeof(double));
-            memset(ycoords[i], 0, MAXY*sizeof(double));
+        const size_t maxDim = std::max(W, H);
+        for (int b = 0; b < 2; b++) {
+            xcoords[b].assign(W, 0.0);
+            ycoords[b].assign(H, 0.0);
+            bufferMem[b].assign(W * H, 0);
         }
-        xlookup = new int[MAXX];
-        ylookup = new int[MAXY];
-        points  = new Point[MAXX];
-        drefx   = new double[iterations+1];
-        drefy   = new double[iterations+1];
-        if (!xlookup || !ylookup || !points || !drefx || !drefy)
-            panic("Out of memory");
+        xlookup.resize(W);
+        ylookup.resize(H);
+        points.resize(maxDim);
+        allocW = MAXX;
+        allocH = MAXY;
+    }
+    if (allocIter < iterations) {
+        size_t refCap = (size_t)iterations + 1;
+        drefx.resize(refCap);
+        drefy.resize(refCap);
+        allocIter = iterations;
     }
 
     bufIdx ^= 1;
 
     // Delta-c bounds: symmetric around the center (delta = 0).
-    double xld = -0.5*width, xru = 0.5*width;
-    double yld = -0.5*height, yru = 0.5*height;
-    xstep = (xru - xld)/MAXX;
-    ystep = (yru - yld)/MAXY;
+    double xld = -0.5 * width, xru = 0.5 * width;
+    double yld = -0.5 * height, yru = 0.5 * height;
+    xstep = (xru - xld) / MAXX;
+    ystep = (yru - yld) / MAXY;
 
     // --- X coordinate matching against the previous frame (see mandel()) ---
     xcur = xld;
-    for (i=0; i<MAXX; i++) {
+    for (i = 0; i < MAXX; i++) {
         int idx_best = -1;
-        double diff = 1e10;
+        double diff = DBL_MAX;
         xcoords[bufIdx][i] = xcur;
-        for (j=i-30; j<i+30; j++) {
-            if (j<0 || j>MAXX-1) continue;
+        for (j = i - 30; j < i + 30; j++) {
+            if (j < 0 || j >= MAXX) continue;
             double ndiff = fabs(xcur - xcoords[bufIdx^1][j]);
-            if (ndiff < diff) { diff = ndiff; idx_best = j; }
+            if (ndiff < diff) { diff = ndiff; idx_best = (int)j; }
         }
         points[i].distance = diff;
         points[i].idx_best = idx_best;
-        points[i].idx_original = i;
+        points[i].idx_original = (int)i;
         xcur += xstep;
     }
-    qsort(points, MAXX, sizeof(Point), compare_points);
-    for (i=0; i<MAXX; i++) {
+    qsort(points.data(), W, sizeof(Point), compare_points);
+    for (i = 0; i < MAXX; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || (i < MAXX*percentageOfPixelsToRedraw/100))
+        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+            (i < MAXX * percentageOfPixelsToRedraw / 100.0))
             xlookup[orig_idx] = -1;
         else {
             xlookup[orig_idx] = idx_best;
@@ -487,25 +512,26 @@ static void deepMandel(
 
     // --- Y coordinate matching ---
     ycur = yru;
-    for (i=0; i<MAXY; i++) {
+    for (i = 0; i < MAXY; i++) {
         int idx_best = -1;
-        double diff = 1e10;
+        double diff = DBL_MAX;
         ycoords[bufIdx][i] = ycur;
-        for (j=i-30; j<i+30; j++) {
-            if (j<0 || j>MAXY-1) continue;
+        for (j = i - 30; j < i + 30; j++) {
+            if (j < 0 || j >= MAXY) continue;
             double ndiff = fabs(ycur - ycoords[bufIdx^1][j]);
-            if (ndiff < diff) { diff = ndiff; idx_best = j; }
+            if (ndiff < diff) { diff = ndiff; idx_best = (int)j; }
         }
         points[i].distance = diff;
         points[i].idx_best = idx_best;
-        points[i].idx_original = i;
+        points[i].idx_original = (int)i;
         ycur -= ystep;
     }
-    qsort(points, MAXY, sizeof(Point), compare_points);
-    for (i=0; i<MAXY; i++) {
+    qsort(points.data(), H, sizeof(Point), compare_points);
+    for (i = 0; i < MAXY; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || (i < MAXY*percentageOfPixelsToRedraw/100))
+        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+            (i < MAXY * percentageOfPixelsToRedraw / 100.0))
             ylookup[orig_idx] = -1;
         else {
             ylookup[orig_idx] = idx_best;
@@ -514,25 +540,27 @@ static void deepMandel(
     }
 
     // The reference orbit (shared by every recomputed pixel) - computed once.
-    int reflen = perturbComputeReference(cx, cy, drefx, drefy, iterations);
+    int reflen = perturbComputeReference(cx, cy, drefx.data(), drefy.data(), iterations);
 
     // --- Render: reuse from the previous frame where possible, else perturb ---
 #pragma omp parallel for schedule(dynamic,1)
-    for (int row=0; row<MAXY; row++) {
-        unsigned char *p = &bufferMem[bufIdx][row*MAXX];
+    for (long row = 0; row < MAXY; row++) {
+        unsigned char *p = &bufferMem[bufIdx][(size_t)row * W];
         int yclose = ylookup[row];
+        const size_t yOff = (yclose != -1) ? (size_t)yclose * W : 0;
         double dcy = ycoords[bufIdx][row];
-        for (int col=0; col<MAXX; col++) {
+        for (long col = 0; col < MAXX; col++) {
             int xclose = xlookup[col];
             if (xclose != -1 && yclose != -1)
-                p[col] = bufferMem[bufIdx^1][yclose*MAXX + xclose];
+                p[col] = bufferMem[bufIdx^1][yOff + (size_t)xclose];
             else
                 p[col] = (unsigned char)perturbPixelDelta(
-                    drefx, drefy, reflen, xcoords[bufIdx][col], dcy, iterations);
+                    drefx.data(), drefy.data(), reflen,
+                    xcoords[bufIdx][col], dcy, iterations);
         }
     }
 
-    presentIndexBuffer(bufferMem[bufIdx]);
+    presentIndexBuffer(bufferMem[bufIdx].data());
 }
 
 // Deep-zoom autopilot. Unlike the normal autopilot (which stops at ZOOM_LIMIT,
