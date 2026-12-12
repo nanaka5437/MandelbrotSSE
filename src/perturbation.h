@@ -1,6 +1,8 @@
 #ifndef __PERTURBATION_H__
 #define __PERTURBATION_H__
 
+#include "dd.h"
+
 // Perturbation-based Mandelbrot renderer.
 //
 // Standard double precision runs out around a window width of ~1e-13 (the
@@ -41,6 +43,11 @@ double deepMousedriven(double percent);
 // maxiter+1 doubles). Returns the stored length (Z_0 = (0,0) always).
 int perturbComputeReference(
     double cx, double cy, double *refx, double *refy, int maxiter);
+
+// Double-double center variant for interactive deep-zoom panning past the
+// ordinary double-precision limit.
+int perturbComputeReferenceDD(
+    dd cx, dd cy, double *refx, double *refy, int maxiter);
 
 // Iterate one pixel given its delta-c (dcx,dcy) from the reference center,
 // using a previously computed reference orbit. Returns the escape iteration
