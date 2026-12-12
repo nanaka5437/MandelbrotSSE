@@ -15,7 +15,7 @@ void panic(const char *fmt, ...)
 void init256colorsMode(const char *windowTitle)
 {
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
-        panic("[x] Couldn't initialize SDL: %d\n", SDL_GetError());
+        panic("[x] Couldn't initialize SDL: %s\n", SDL_GetError());
     atexit(SDL_Quit);
 
     window = SDL_CreateWindow(
@@ -24,7 +24,7 @@ void init256colorsMode(const char *windowTitle)
         SDL_WINDOWPOS_UNDEFINED,
         MAXX, MAXY, SDL_WINDOW_RESIZABLE);
     if (!window)
-        panic("[x] Couldn't create window: %d", SDL_GetError());
+        panic("[x] Couldn't create window: %s\n", SDL_GetError());
     SDL_GetWindowSize(window, &window_width, &window_height);
 
     if (!minimum_ms_per_frame)
@@ -32,10 +32,7 @@ void init256colorsMode(const char *windowTitle)
     else
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC);
     if (!renderer)
-        panic("[x] Couldn't create renderer: %d", SDL_GetError());
-
-    surface = SDL_CreateRGBSurface(
-        SDL_SWSURFACE, MAXX, MAXY, 8, 0, 0, 0, 0);
+        panic("[x] Couldn't create renderer: %s\n", SDL_GetError());
 
     // A palette for Mandelbrot zooms...
     {
@@ -85,8 +82,6 @@ void init256colorsMode(const char *windowTitle)
         palette[0].g = 0;
         palette[0].b = 0;
         palette[0].a = 255;
-        SDL_SetPaletteColors(surface->format->palette, palette, 0, 256);
-
         // Pre-pack the same palette into an ARGB8888 lookup table, so the
         // per-frame blit is a plain index -> 32-bit pixel translation.
         for (int value = 0; value < 256; value++)
@@ -110,13 +105,14 @@ void init256colorsMode(const char *windowTitle)
 // (index -> ARGB8888 via paletteLUT) and present it.
 void presentIndexBuffer(const Uint8 *buf)
 {
-    void *texPixels;
-    int texPitch;
-    SDL_LockTexture(streamTexture, NULL, &texPixels, &texPitch);
-    for (int i=0; i<MAXY; i++) {
-        Uint32 *dst = (Uint32*)((Uint8*)texPixels + i*texPitch);
-        const Uint8 *src = &buf[i*MAXX];
-        for (int j=0; j<MAXX; j++)
+    void *texPixels = NULL;
+    int texPitch = 0;
+    if (SDL_LockTexture(streamTexture, NULL, &texPixels, &texPitch) != 0)
+        return;
+    for (long i = 0; i < MAXY; i++) {
+        Uint32 *dst = (Uint32*)((Uint8*)texPixels + (size_t)i * (size_t)texPitch);
+        const Uint8 *src = &buf[(size_t)i * (size_t)MAXX];
+        for (long j = 0; j < MAXX; j++)
             dst[j] = paletteLUT[src[j]];
     }
     SDL_UnlockTexture(streamTexture);
@@ -146,8 +142,10 @@ int kbhit(int *xx, int *yy)
             if (event.window.event == SDL_WINDOWEVENT_RESIZED ||
                 event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
             {
-                window_width = event.window.data1;
-                window_height = event.window.data2;
+                if (event.window.data1 > 0 && event.window.data2 > 0) {
+                    window_width = event.window.data1;
+                    window_height = event.window.data2;
+                }
                 return SDL_WINDOWEVENT;
             }
             break;
