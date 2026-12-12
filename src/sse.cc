@@ -13,8 +13,8 @@
     #define DECLARE_ALIGNED(n,t,v)      __declspec(align(n)) t v
 #endif
 
-DECLARE_ALIGNED(16,double,ones[4]) = { 1.0, 1.0, 1.0, 1.0 };
-DECLARE_ALIGNED(16,double,fours[4]) = { 4.0, 4.0, 4.0, 4.0 };
+DECLARE_ALIGNED(32,double,ones[4]) = { 1.0, 1.0, 1.0, 1.0 };
+DECLARE_ALIGNED(32,double,fours[4]) = { 4.0, 4.0, 4.0, 4.0 };
 DECLARE_ALIGNED(32,double,twos[4]) = { 2.0, 2.0, 2.0, 2.0 };
 
 // Single-precision constants for the 8-wide float AVX core loop.
@@ -99,6 +99,10 @@ void CoreLoopDoubleDefault(double xcur, double ycur, double xstep, unsigned char
 
 void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(16,double,re[2]);
     DECLARE_ALIGNED(16,double,im[2]);
     DECLARE_ALIGNED(16,unsigned,k1[2]);
@@ -180,8 +184,8 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
 
 	"2:\n\t"
 	"movapd %%xmm3,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations)
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations)
 	:"%eax","%ebx","%ecx","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","xmm8","xmm9","xmm10","memory");
 
     int tmp = (int)(outputs[0]);
@@ -264,8 +268,8 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
 
 	"2:\n\t"
 	"movapd %%xmm3,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations)
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations)
 	:"%eax","%ebx","%ecx","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","xmm8","xmm9","xmm10","memory");
 
     tmp = (int)(outputs[0]);
@@ -276,6 +280,10 @@ void CoreLoopDoubleSSE(double xcur, double ycur, double xstep, unsigned char **p
 
 void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0; *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(32,double,re[4]);
     DECLARE_ALIGNED(32,double,im[4]);
 
@@ -359,9 +367,10 @@ void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p
                                                //  Normally, we should do this if ALL 4 repeated. But... good enough. And speedy!
 	"2:\n\t"
         "vcvttpd2dq %%ymm3, %%xmm0\n\t"        //  Convert 4 doubles into 4 ints.
-	"movapd %%xmm0,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours[0]),"m"(ones[0]),"m"(allbits[0]),"m"(iterations),"m"(twos[0])
+	"vmovdqa %%xmm0,%0\n\t"
+	"vzeroupper\n\t"
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours),"m"(ones),"m"(allbits),"m"(iterations),"m"(twos)
 	:"%eax","%ebx","%ecx","%ymm0","%ymm1","%ymm2","%ymm3","%ymm4","%ymm5","%ymm6","%ymm7","%ymm8","%ymm9","%ymm10","%xmm0","%ymm11","%ymm12","%ymm13","%ymm14","%ymm15","memory");
 
     *(*p)++ = outputs[0];
@@ -377,6 +386,10 @@ void CoreLoopDoubleAVX(double xcur, double ycur, double xstep, unsigned char **p
 // double version once the per-pixel step gets too small for floats.
 void CoreLoopFloatAVX(double xcur, double ycur, double xstep, unsigned char **p)
 {
+    if (iterations <= 0) {
+        for (int k = 0; k < 8; k++) *(*p)++ = 0;
+        return;
+    }
     DECLARE_ALIGNED(32,float,re[8]);
     DECLARE_ALIGNED(32,float,im[8]);
     DECLARE_ALIGNED(32,unsigned,outputs[8]);
@@ -455,8 +468,9 @@ void CoreLoopFloatAVX(double xcur, double ycur, double xstep, unsigned char **p)
 	"2:\n\t"
         "vcvttps2dq %%ymm3, %%ymm0\n\t"        //  Convert 8 floats into 8 ints.
 	"vmovaps %%ymm0,%0\n\t"
-	:"=m"(outputs[0])
-	:"m"(re[0]),"m"(im[0]),"m"(fours_f[0]),"m"(ones_f[0]),"m"(allbits[0]),"m"(iterations),"m"(twos_f[0])
+	"vzeroupper\n\t"
+	:"=m"(outputs)
+	:"m"(re),"m"(im),"m"(fours_f),"m"(ones_f),"m"(allbits),"m"(iterations),"m"(twos_f)
 	:"%eax","%ebx","%ecx","%ymm0","%ymm1","%ymm2","%ymm3","%ymm4","%ymm5","%ymm6","%ymm7","%ymm8","%ymm9","%ymm10","%xmm0","%ymm11","%ymm12","%ymm13","%ymm14","%ymm15","memory");
 
     for (int k=0; k<8; k++)
