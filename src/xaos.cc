@@ -412,10 +412,11 @@ double mousedriven(double percent)
 // Identical coordinate-matching to mandel(), except the "coordinates" are
 // offsets from the frame center (so they stay representable in double no
 // matter how deep we are), and pixels that must be recomputed go through the
-// perturbation algorithm rather than CoreLoopDouble. The center is constant
-// while zooming, so matching deltas across frames is equivalent to matching
-// absolute coordinates. On a location change the deltas no longer match and
-// every pixel is recomputed automatically (self-healing full redraw).
+// perturbation algorithm rather than CoreLoopDouble. When the center moves
+// (panning toward the cursor), the previous frame's deltas are shifted by the
+// center displacement first, so matching deltas across frames stays
+// equivalent to matching absolute coordinates. A large jump (new location or
+// zoom reset) forces a full redraw.
 static void deepMandel(
     dd cx, dd cy, double width, double height,
     double percentageOfPixelsToRedraw)
@@ -430,14 +431,23 @@ static void deepMandel(
     static Point *points;
     static double *drefx = NULL, *drefy = NULL;   // reference orbit
     static dd prev_cx = {0.0, 0.0}, prev_cy = {0.0, 0.0};
+    static double prev_width = 0.0;
 
     int bFirstFrameEver = !xcoords[0];
-    bool centerChanged = bFirstFrameEver ||
-                         (cx.hi != prev_cx.hi) || (cx.lo != prev_cx.lo) ||
-                         (cy.hi != prev_cy.hi) || (cy.lo != prev_cy.lo);
+    // How far the center moved since the previous frame. Computed in
+    // double-double, so it is exact even when cx/cy carry more digits than
+    // a double; the result itself is small (a fraction of the frame width).
+    double shiftx = dd_to_double(dd_sub(cx, prev_cx));
+    double shifty = dd_to_double(dd_sub(cy, prev_cy));
+    // A jump (new location, or a reset of the zoom level) leaves nothing
+    // worth reusing, so redraw everything. Ordinary panning while zooming
+    // is handled below by re-expressing the old deltas around the new center.
+    bool forceFullRedraw = bFirstFrameEver ||
+        fabs(shiftx) > 0.25*width || fabs(shifty) > 0.25*height ||
+        width > 2.0*prev_width || width < 0.5*prev_width;
     prev_cx = cx;
     prev_cy = cy;
-    bool forceFullRedraw = bFirstFrameEver || centerChanged;
+    prev_width = width;
     if (bFirstFrameEver) {
         for (i=0; i<2; i++) {
             xcoords[i] = new double[MAXX];
@@ -457,6 +467,15 @@ static void deepMandel(
     }
 
     bufIdx ^= 1;
+
+    // The previous frame's deltas are relative to the previous center.
+    // Re-express them around the current one (old pixel at prev_c + d is at
+    // c + (d - shift)), so that matching deltas below is again equivalent to
+    // matching absolute coordinates.
+    if (!forceFullRedraw && (shiftx != 0.0 || shifty != 0.0)) {
+        for (i=0; i<MAXX; i++) xcoords[bufIdx^1][i] -= shiftx;
+        for (i=0; i<MAXY; i++) ycoords[bufIdx^1][i] -= shifty;
+    }
 
     // Delta-c bounds: symmetric around the center (delta = 0).
     double xld = -0.5*width, xru = 0.5*width;
