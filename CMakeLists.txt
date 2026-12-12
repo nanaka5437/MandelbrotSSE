@@ -37,11 +37,11 @@ option(ENABLE_NATIVE "Tune for the build machine's CPU (-mtune=native)" ON)
 # ---------------------------------------------------------------------------
 find_package(SDL2 REQUIRED)
 
-set(HAVE_OPENMP OFF)
+set(USE_OPENMP OFF)
 if(ENABLE_OPENMP)
     find_package(OpenMP COMPONENTS CXX)
     if(OpenMP_CXX_FOUND)
-        set(HAVE_OPENMP ON)
+        set(USE_OPENMP ON)
     else()
         message(WARNING "OpenMP not found; building single-threaded.")
     endif()
@@ -57,9 +57,13 @@ if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
     execute_process(
         COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-        OUTPUT_VARIABLE SCM_REVISION
+        RESULT_VARIABLE _git_rc
+        OUTPUT_VARIABLE _git_rev
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET)
+    if(_git_rc EQUAL 0 AND NOT "${_git_rev}" STREQUAL "")
+        set(SCM_REVISION "${_git_rev}")
+    endif()
 endif()
 
 set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -87,9 +91,8 @@ if(TARGET SDL2::SDL2main)
 endif()
 target_link_libraries(mandelSSE PRIVATE SDL2::SDL2)
 
-if(HAVE_OPENMP)
+if(USE_OPENMP)
     target_link_libraries(mandelSSE PRIVATE OpenMP::OpenMP_CXX)
-    target_compile_definitions(mandelSSE PRIVATE USE_OPENMP=1)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -100,15 +103,25 @@ target_compile_options(mandelSSE PRIVATE
     $<$<CONFIG:Release>:-O3>
     -fomit-frame-pointer
     -ffast-math
-    -funsafe-math-optimizations
-    -mrecip
-    -mstackrealign)
+    -funsafe-math-optimizations)
+
+include(CheckCXXCompilerFlag)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|x86)$")
+    check_cxx_compiler_flag("-mrecip" COMPILER_SUPPORTS_MRECIP)
+    if(COMPILER_SUPPORTS_MRECIP)
+        target_compile_options(mandelSSE PRIVATE -mrecip)
+    endif()
+    check_cxx_compiler_flag("-mstackrealign" COMPILER_SUPPORTS_MSTACKREALIGN)
+    if(COMPILER_SUPPORTS_MSTACKREALIGN)
+        target_compile_options(mandelSSE PRIVATE -mstackrealign)
+    endif()
+endif()
 
 if(ENABLE_NATIVE)
     target_compile_options(mandelSSE PRIVATE -mtune=native)
 endif()
 
-target_compile_definitions(mandelSSE PRIVATE NDEBUG)
+target_compile_definitions(mandelSSE PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 
 # ---------------------------------------------------------------------------
 # Install
@@ -126,6 +139,9 @@ if(BUILD_TESTING)
     add_executable(test_coreloop test/test_coreloop.cc src/sse.cc src/perturbation.cc)
     target_include_directories(test_coreloop PRIVATE "${GENERATED_DIR}" src)
     target_link_libraries(test_coreloop PRIVATE SDL2::SDL2)
+    if(USE_OPENMP)
+        target_link_libraries(test_coreloop PRIVATE OpenMP::OpenMP_CXX)
+    endif()
     target_compile_options(test_coreloop PRIVATE -O2)
     add_test(NAME coreloop COMMAND test_coreloop)
 endif()
