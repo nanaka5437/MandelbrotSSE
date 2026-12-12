@@ -43,6 +43,8 @@ static inline int perturbPixel(
     const double *refx, const double *refy, int reflen,
     double dcx, double dcy, int maxiter)
 {
+    if (!refx || !refy || reflen <= 0 || maxiter <= 0)
+        return 0;
     double dzx = 0.0, dzy = 0.0;
     int m = 0;
     for (int k = 0; k < maxiter; k++) {
@@ -117,6 +119,7 @@ static void perturbRowsAVX(
             __m256i k1 = _mm256_setzero_si256();
             __m256d active = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
             int m = 0;
+            bool need_scalar = false;
 
             for (int k = 0; k < maxiter; k++) {
                 __m256d Zmx = _mm256_set1_pd(refx[m]);   // broadcast (no gather)
@@ -132,15 +135,24 @@ static void perturbRowsAVX(
                 k1 = _mm256_castpd_si256(_mm256_blendv_pd(
                         _mm256_castsi256_pd(k1), _mm256_castsi256_pd(kvec), newesc));
                 active = _mm256_andnot_pd(esc, active);
-                if (_mm256_movemask_pd(active) == 0) break;
+                int active_mask = _mm256_movemask_pd(active);
+                if (active_mask == 0) break;
 
-                // rebase whole vector if any lane needs it or reference ran out
+                // Check rebasing only on active lanes. If all active lanes need
+                // rebasing (or the reference orbit is exhausted), rebase the
+                // vector together. If only a subset of active lanes needs
+                // rebasing, fall back to scalar perturbPixel for this 4-pixel
+                // chunk to avoid precision loss from forced over-rebasing.
                 __m256d dz2 = _mm256_fmadd_pd(dzx, dzx, _mm256_mul_pd(dzy, dzy));
-                __m256d glitch = _mm256_cmp_pd(z2, dz2, _CMP_LT_OQ);
-                if (_mm256_movemask_pd(glitch) != 0 || m == reflen - 1) {
+                __m256d glitch = _mm256_and_pd(_mm256_cmp_pd(z2, dz2, _CMP_LT_OQ), active);
+                int glitch_mask = _mm256_movemask_pd(glitch);
+                if (m == reflen - 1 || (glitch_mask != 0 && glitch_mask == active_mask)) {
                     dzx = zx; dzy = zy;              // d <- z (true value)
                     Zmx = zero; Zmy = zero;          // Z_0 = 0
                     m = 0;
+                } else if (glitch_mask != 0) {
+                    need_scalar = true;
+                    break;
                 }
 
                 // d' = 2*Z_m*d + d^2 + dc   (complex)
@@ -154,12 +166,19 @@ static void perturbRowsAVX(
                 m++;
             }
 
-            long long kk[4];
-            _mm256_storeu_si256((__m256i*)kk, k1);
-            row[px+0] = (unsigned char)kk[0];
-            row[px+1] = (unsigned char)kk[1];
-            row[px+2] = (unsigned char)kk[2];
-            row[px+3] = (unsigned char)kk[3];
+            if (need_scalar) {
+                for (int lane = 0; lane < 4; lane++) {
+                    row[px + lane] = (unsigned char)perturbPixel(
+                        refx, refy, reflen, base + lane * stepx, dcyS, maxiter);
+                }
+            } else {
+                long long kk[4];
+                _mm256_storeu_si256((__m256i*)kk, k1);
+                row[px+0] = (unsigned char)kk[0];
+                row[px+1] = (unsigned char)kk[1];
+                row[px+2] = (unsigned char)kk[2];
+                row[px+3] = (unsigned char)kk[3];
+            }
         }
         // remainder columns (W not a multiple of 4)
         for (int px = Wv; px < W; px++)
@@ -187,9 +206,18 @@ void mandelPerturbation(
     double cx, double cy, double width, double height,
     unsigned char *buf, int W, int H, int maxiter)
 {
+    if (!buf || W <= 0 || H <= 0 || maxiter <= 0)
+        return;
+
     // The reference orbit is shared by every pixel: compute it once.
-    double *refx = (double*)malloc(sizeof(double) * (maxiter + 1));
-    double *refy = (double*)malloc(sizeof(double) * (maxiter + 1));
+    size_t refcap = (size_t)maxiter + 1;
+    double *refx = (double*)malloc(sizeof(double) * refcap);
+    double *refy = (double*)malloc(sizeof(double) * refcap);
+    if (!refx || !refy) {
+        free(refx);
+        free(refy);
+        return;
+    }
     int reflen = computeReferenceOrbit(cx, cy, refx, refy, maxiter);
 
     const double stepx = width / W;
