@@ -1,6 +1,10 @@
 #ifndef __DD_H__
 #define __DD_H__
 
+#if defined(__FAST_MATH__)
+#error "src/dd.h requires strict IEEE-754 floating-point semantics; do not compile with -ffast-math"
+#endif
+
 // Minimal double-double arithmetic (~31 significant digits). Just enough to
 // compute an accurate Mandelbrot reference orbit for the perturbation-based
 // deep zoom (see perturbation.cc). Each value is an unevaluated sum hi+lo
