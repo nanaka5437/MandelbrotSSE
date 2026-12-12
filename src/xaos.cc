@@ -71,16 +71,47 @@ void mandel(
     static int bufIdx = 0;
     static long allocW = 0, allocH = 0;
 
+    // The double-buffered X and Y coordinates
     static std::vector<double> xcoords[2];
     static std::vector<double> ycoords[2];
+
+    // The lookup tables telling us where a close enough pixel can be found
     static std::vector<int> xlookup;
     static std::vector<int> ylookup;
+
+    // For Xaos algorithm to work, I need two screen buffers;
+    // one to draw in, and one with the previous frame.
+    // XaoS algorithm will try to reuse as many of the pixels
+    // from the old frame as possible.
     static std::vector<Uint8> bufferMem[2];
+
+    // As we zoom deeper and deeper, the reused pixels lie further and
+    // further away from the one we are drawing. Inevitably, we end up
+    // needing to recalculate. When that happens, if it impacts many
+    // pixels, we get a sudden - and very noticeable - drop in framerate.
+    // To avoid this, we need to strike a balance between reusing old
+    // pixels and recomputing new ones. If we constantly use old pixels,
+    // we will go...
+    //
+    //      fast/fast/fast/SLOW/fast/fast/fast/SLOW...
+    //
+    // It's much better - visually - to be fast_but_not_fast_as we_could,
+    // but to do this consistently - with a near constant frame rate.
+    //
+    // To that end, after we compute the distances from the new coordinates
+    // to those in the old frame, we will sort them - and the topmost pixels
+    // in the list (based on percentageOfPixelsToRedraw)
+    // will be forced to update.
     static std::vector<Point> points;
 
     bool bFirstFrameEver = (allocW != MAXX || allocH != MAXY);
 
+    // (Re)allocate the buffers on the first frame, or if the size changed.
     if (bFirstFrameEver) {
+        // We need the X and Y coordinates of the pixels for this frame and
+        // the previous one, and two screen buffers (one to draw in, one with
+        // the old frame). The points array is used for both the X and the Y
+        // pass, so it must hold max(MAXX, MAXY) entries.
         const size_t maxDim = std::max(W, H);
         for (int b = 0; b < 2; b++) {
             xcoords[b].assign(W, 0.0);
@@ -105,7 +136,10 @@ void mandel(
     for (i = 0; i < MAXX; i++) {
         int idx_best = -1;
         double diff = DBL_MAX;
+        // we compute xcoords with a linear step from xld to xru.
         xcoords[bufIdx][i] = xcur;
+        // We then scan the xcoords of the previous frame, to find
+        // the one with the closest coordinate.
         for (j = i - 30; j < i + 30; j++) {
             if (j < 0 || j >= MAXX) continue;
             double ndiff = fabs(xcur - xcoords[bufIdx^1][j]);
@@ -119,19 +153,30 @@ void mandel(
         points[i].idx_original = (int)i;
         xcur += xstep;
     }
+    // We then sort based on distance. The pixels that have the
+    // greatest distances will be in the front of the array.
     qsort(points.data(), W, sizeof(Point), compare_points);
+    // We scan the array, starting from the pixels with the largest distance
+    // and moving to better ones
     for (i = 0; i < MAXX; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
         if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
             (i < MAXX * percentageOfPixelsToRedraw / 100.0))
+            // we force a redraw for the requested percentage of pixels
+            // (and for any pixel without a usable match)
             xlookup[orig_idx] = -1;
         else {
+            // For the rest, we store the index into the best approximation
             xlookup[orig_idx] = idx_best;
+            // But also update the xcoord, to indicate we didn't
+            // really compute an accurate one; we re-used the old one!
             xcoords[bufIdx][orig_idx] = xcoords[bufIdx^1][idx_best];
         }
     }
 
+    // The same code, but for the Y coordinates.
+    // See comments above to understand how this works.
     ycur = yru;
     for (i = 0; i < MAXY; i++) {
         int idx_best = -1;
@@ -163,12 +208,21 @@ void mandel(
         }
     }
 
+    // For shallow zooms, single precision is accurate enough; use the
+    // 8-wide float core loop (twice the pixels per call) when it is
+    // available and the window width divides into groups of 8. Once the
+    // per-pixel step gets too small for floats, fall back to doubles.
     bool useFloat = CoreLoopFloat && (MAXX % 8 == 0) &&
                     (xstep > FLOAT_STEP_LIMIT);
+    // The double path works on groups of 4; any remaining columns
+    // (MAXX not a multiple of 4) are handled separately after each row.
     const long maxx4 = MAXX & ~3L;
 
+    // Armed now with the xlookup and ylookup, we can render the frame.
 #pragma omp parallel for private(xcur, j) schedule(dynamic,1)
     for (long row = 0; row < MAXY; row++) {
+        // ...and start descending scanlines, from yru down to yld,
+        // one ystep at a time.
         double rowY = yru - row * ystep;
         unsigned char *p = &bufferMem[bufIdx][(size_t)row * W];
         int yclose = ylookup[row];
@@ -193,14 +247,18 @@ void mandel(
                 int xclose2 = xlookup[j + 1];
                 int xclose3 = xlookup[j + 2];
                 int xclose4 = xlookup[j + 3];
+                // if both the xlookup and ylookup indicate that we can
+                // lookup a pixel from the old frame...
                 if (xclose  != -1 && xclose2 != -1 &&
                     xclose3 != -1 && xclose4 != -1 && yclose != -1)
                 {
+                    // ...then just re-use it!
                     *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose];
                     *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose2];
                     *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose3];
                     *p++ = bufferMem[bufIdx^1][yOff + (size_t)xclose4];
                 } else {
+                    // Otherwise, perform a full computation.
                     CoreLoopDouble(xcur, rowY, xstep, &p);
                 }
                 xcur += 4 * xstep;
@@ -219,6 +277,7 @@ void mandel(
             }
         }
     }
+    // Translate the 8-bit index buffer into the streaming texture and present.
     presentIndexBuffer(bufferMem[bufIdx].data());
 }
 
