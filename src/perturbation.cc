@@ -13,11 +13,10 @@
 // precision, storing the (double-rounded) values in refx/refy. Returns the
 // number of stored iterations: maxiter, or fewer if the reference escaped.
 // Note Z_0 = (0,0) always, which the renderers rely on when rebasing.
-static int computeReferenceOrbit(
-    double cx, double cy, double *refx, double *refy, int maxiter)
+static int computeReferenceOrbitDD(
+    dd Cx, dd Cy, double *refx, double *refy, int maxiter)
 {
     dd Zx = dd_from(0.0), Zy = dd_from(0.0);
-    dd Cx = dd_from(cx),  Cy = dd_from(cy);
 
     int n = 0;
     for (; n < maxiter; n++) {
@@ -37,6 +36,12 @@ static int computeReferenceOrbit(
         Zx = nZx; Zy = nZy;
     }
     return n;
+}
+
+static int computeReferenceOrbit(
+    double cx, double cy, double *refx, double *refy, int maxiter)
+{
+    return computeReferenceOrbitDD(dd_from(cx), dd_from(cy), refx, refy, maxiter);
 }
 
 // Scalar perturbation for a single pixel. dc is the pixel offset from the
@@ -195,6 +200,12 @@ int perturbComputeReference(
     double cx, double cy, double *refx, double *refy, int maxiter)
 {
     return computeReferenceOrbit(cx, cy, refx, refy, maxiter);
+}
+
+int perturbComputeReferenceDD(
+    dd cx, dd cy, double *refx, double *refy, int maxiter)
+{
+    return computeReferenceOrbitDD(cx, cy, refx, refy, maxiter);
 }
 
 int perturbPixelDelta(

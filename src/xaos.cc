@@ -430,12 +430,13 @@ double mousedriven(double percent)
 // Identical coordinate-matching to mandel(), except the "coordinates" are
 // offsets from the frame center (so they stay representable in double no
 // matter how deep we are), and pixels that must be recomputed go through the
-// perturbation algorithm rather than CoreLoopDouble. The center is constant
-// while zooming, so matching deltas across frames is equivalent to matching
-// absolute coordinates. On a location change the deltas no longer match and
-// every pixel is recomputed automatically (self-healing full redraw).
+// perturbation algorithm rather than CoreLoopDouble. When the center moves
+// (panning toward the cursor), the previous frame's deltas are shifted by the
+// center displacement first, so matching deltas across frames stays
+// equivalent to matching absolute coordinates. A large jump (new location or
+// zoom reset) forces a full redraw.
 static void deepMandel(
-    double cx, double cy, double width, double height,
+    dd cx, dd cy, double width, double height,
     double percentageOfPixelsToRedraw)
 {
     if (MAXX <= 0 || MAXY <= 0 || iterations <= 0 || iterations > INT_MAX - 1)
@@ -457,9 +458,25 @@ static void deepMandel(
     static std::vector<int> ylookup;
     static std::vector<Uint8> bufferMem[2];
     static std::vector<Point> points;
-    static std::vector<double> drefx, drefy;
+    static std::vector<double> drefx, drefy;     // reference orbit
+    static dd prev_cx = {0.0, 0.0}, prev_cy = {0.0, 0.0};
+    static double prev_width = 0.0;
 
     bool bFirstFrameEver = (allocW != MAXX || allocH != MAXY);
+    // How far the center moved since the previous frame. Computed in
+    // double-double, so it is exact even when cx/cy carry more digits than
+    // a double; the result itself is small (a fraction of the frame width).
+    double shiftx = dd_to_double(dd_sub(cx, prev_cx));
+    double shifty = dd_to_double(dd_sub(cy, prev_cy));
+    // A jump (new location, or a reset of the zoom level) leaves nothing
+    // worth reusing, so redraw everything. Ordinary panning while zooming
+    // is handled below by re-expressing the old deltas around the new center.
+    bool forceFullRedraw = bFirstFrameEver ||
+        fabs(shiftx) > 0.25*width || fabs(shifty) > 0.25*height ||
+        width > 2.0*prev_width || width < 0.5*prev_width;
+    prev_cx = cx;
+    prev_cy = cy;
+    prev_width = width;
     if (bFirstFrameEver) {
         const size_t maxDim = std::max(W, H);
         for (int b = 0; b < 2; b++) {
@@ -481,6 +498,15 @@ static void deepMandel(
     }
 
     bufIdx ^= 1;
+
+    // The previous frame's deltas are relative to the previous center.
+    // Re-express them around the current one (old pixel at prev_c + d is at
+    // c + (d - shift)), so that matching deltas below is again equivalent to
+    // matching absolute coordinates.
+    if (!forceFullRedraw && (shiftx != 0.0 || shifty != 0.0)) {
+        for (i=0; i<MAXX; i++) xcoords[bufIdx^1][i] -= shiftx;
+        for (i=0; i<MAXY; i++) ycoords[bufIdx^1][i] -= shifty;
+    }
 
     // Delta-c bounds: symmetric around the center (delta = 0).
     double xld = -0.5 * width, xru = 0.5 * width;
@@ -508,7 +534,7 @@ static void deepMandel(
     for (i = 0; i < MAXX; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+        if (forceFullRedraw || idx_best < 0 || !isfinite(points[i].distance) ||
             (i < MAXX * percentageOfPixelsToRedraw / 100.0))
             xlookup[orig_idx] = -1;
         else {
@@ -537,7 +563,7 @@ static void deepMandel(
     for (i = 0; i < MAXY; i++) {
         int orig_idx = points[i].idx_original;
         int idx_best = points[i].idx_best;
-        if (bFirstFrameEver || idx_best < 0 || !isfinite(points[i].distance) ||
+        if (forceFullRedraw || idx_best < 0 || !isfinite(points[i].distance) ||
             (i < MAXY * percentageOfPixelsToRedraw / 100.0))
             ylookup[orig_idx] = -1;
         else {
@@ -547,7 +573,7 @@ static void deepMandel(
     }
 
     // The reference orbit (shared by every recomputed pixel) - computed once.
-    int reflen = perturbComputeReference(cx, cy, drefx.data(), drefy.data(), iterations);
+    int reflen = perturbComputeReferenceDD(cx, cy, drefx.data(), drefy.data(), iterations);
 
     // --- Render: reuse from the previous frame where possible, else perturb ---
 #pragma omp parallel for schedule(dynamic,1)
@@ -595,14 +621,16 @@ double deepAutopilot(double percent, bool benchmark)
     int frames = 0;
     unsigned long ticks = 0;
     double width = 3.0;
-    double cx = deep_points[idx][0], cy = deep_points[idx][1];
+    dd cx = dd_from(deep_points[idx][0]), cy = dd_from(deep_points[idx][1]);
+    double frame_percent = 100.0;
 
     while (1) {
         unsigned st = SDL_GetTicks();
-        deepMandel(cx, cy, width, width*aspect, percent);
+        deepMandel(cx, cy, width, width*aspect, frame_percent);
         unsigned en = SDL_GetTicks();
         ticks += en - st;
         frames++;
+        frame_percent = percent;
 
         if (en - st < minimum_ms_per_frame)
             SDL_Delay(minimum_ms_per_frame - en + st);
@@ -618,8 +646,9 @@ double deepAutopilot(double percent, bool benchmark)
             // Reached the bottom - pick the next location and zoom back out.
             width = 3.0;
             idx = (idx + 1) % N;
-            cx = deep_points[idx][0];
-            cy = deep_points[idx][1];
+            cx = dd_from(deep_points[idx][0]);
+            cy = dd_from(deep_points[idx][1]);
+            frame_percent = 100.0;
         }
     }
 
@@ -636,7 +665,7 @@ double deepMousedriven(double percent)
 {
     int x = window_width / 2, y = window_height / 2;
     const double aspect = (double)MAXY / MAXX;
-    double cx = -0.5, cy = 0.0;          // start on the whole set
+    dd cx = dd_from(-0.5), cy = dd_from(0.0); // start on the whole set
     double width = 3.0, height = width * aspect;
     const double DEEP_LIMIT = 1e-22;
     const double MAX_DEEP_WIDTH = 1e4;
@@ -684,9 +713,9 @@ double deepMousedriven(double percent)
             double ratiox = ((double)x) / window_width;
             double ratioy = ((double)y) / window_height;
             double direction = result == SDL_BUTTON_LEFT ? 1. : -1.;
-            // pan toward the cursor while zooming
-            cx += direction * 0.03 * (ratiox - 0.5) * width;
-            cy += direction * 0.03 * (0.5 - ratioy) * height;
+            // pan toward the cursor while zooming (in double-double precision)
+            cx = dd_add_d(cx, direction * 0.03 * (ratiox - 0.5) * width);
+            cy = dd_add_d(cy, direction * 0.03 * (0.5 - ratioy) * height);
             width  *= (1.0 - direction * 0.03);
             height  = width * aspect;
         } else if (result == SDL_WINDOWEVENT) {
