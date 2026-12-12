@@ -99,8 +99,6 @@ target_compile_options(mandelSSE PRIVATE
     -Wall -Wextra
     $<$<CONFIG:Release>:-O3>
     -fomit-frame-pointer
-    -ffast-math
-    -funsafe-math-optimizations
     -mrecip
     -mstackrealign)
 

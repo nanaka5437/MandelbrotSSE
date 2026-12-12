@@ -10,6 +10,8 @@ int iterations = 2048;   // global read by the core loops
 
 #include "sse.h"
 #include "perturbation.h"
+#include "dd.h"
+#include <cmath>
 
 // Direct double-precision reference (no periodicity), matching the escape
 // semantics of the core loops: z_0 = 0; the iteration index where |z_k|^2 > 4
@@ -168,6 +170,33 @@ int main()
     if (p_flt     > 1.0) { printf("FAIL: FLOAT vs scalar %.3f%% > 1.0%%\n", p_flt); rc = 1; }
     double p_pert = 100.0 * mm_pert / ptotal;
     if (p_pert    > 1.0) { printf("FAIL: PERTURB vs double %.3f%% > 1.0%%\n", p_pert); rc = 1; }
+    // ---- double-double accuracy & deep-zoom regression test ----
+    dd ts = two_sum(1.0, 1e-17);
+    if (!(ts.hi == 1.0 && fabs(ts.lo - 1e-17) < 1e-30)) {
+        printf("FAIL: dd two_sum lost low-order term (hi=%.17g, lo=%.17g)\n", ts.hi, ts.lo);
+        rc = 1;
+    }
+    dd tp = two_prod(1.0 + 1e-8, 1.0 - 1e-8);
+    if (!(fabs(tp.lo) > 0.0)) {
+        printf("FAIL: dd two_prod lost low-order term (hi=%.17g, lo=%.17g)\n", tp.hi, tp.lo);
+        rc = 1;
+    }
+    {
+        const int DW = 64, DH = 64, DMAX = 2048;
+        unsigned char *dbuf = (unsigned char*)malloc(DW * DH);
+        mandelPerturbation(-0.10109636384562218, 0.95628651080914582,
+                           1e-15, 1e-15, dbuf, DW, DH, DMAX);
+        int non_const = 0;
+        for (int idx = 1; idx < DW * DH; idx++) {
+            if (dbuf[idx] != dbuf[0]) { non_const = 1; break; }
+        }
+        free(dbuf);
+        if (!non_const) {
+            printf("FAIL: deep-zoom perturbation output is degenerate/constant\n");
+            rc = 1;
+        }
+    }
+
     printf(rc ? "RESULT: FAIL\n" : "RESULT: PASS\n");
     return rc;
 }
