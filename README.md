@@ -16,7 +16,7 @@ COMPILE/INSTALL/RUN
 Windows
 -------
 Windows users can download and run a pre-compiled (64-bit) Windows binary
-from this fork's [Releases page](https://github.com/nanamitm/MandelbrotSSE/releases) —
+from this fork's [Releases page](https://github.com/nanaka5437/MandelbrotSSE/releases) —
 a `mandelSSE-win64-*.zip` is built and attached automatically by
 [GitHub Actions](.github/workflows/windows-release.yml) on every tagged release.
 
@@ -321,7 +321,7 @@ Then point CMake at the MinGW toolchain with `-DCMAKE_TOOLCHAIN_FILE`
 Then copy `build-win/mandelSSE.exe` together with `SDL2.dll` (and the
 MinGW runtime DLLs for OpenMP / libstdc++) to your Windows machine.
 You can also get those "ingredients" from this fork's packaged
-[Windows release](https://github.com/nanamitm/MandelbrotSSE/releases) (see
+[Windows release](https://github.com/nanaka5437/MandelbrotSSE/releases) (see
 above).
 
 MISC
